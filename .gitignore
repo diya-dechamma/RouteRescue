@@ -34,6 +34,15 @@ id_ed25519*
 backend/routerescue.db-shm
 backend/routerescue.db-wal
 backend/routerescue-pre-allocation3-fix-*.db
+*backup*.db
+*backup*.sqlite
+*backup*.sqlite3
+*.db.bak
+*.db.backup
+*.sqlite.bak
+*.sqlite.backup
+*.sqlite3.bak
+*.sqlite3.backup
 
 # Temporary/editor/OS files
 *.tmp

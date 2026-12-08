@@ -114,7 +114,7 @@ The map uses Leaflet and React-Leaflet to render the interactive map, road lines
 
 ## System architecture
 
-The browser renders the React application. Its Axios helpers call the FastAPI service directly. Endpoints that declare Pydantic request schemas receive model-based validation; other handlers accept dictionary request bodies and may apply narrower manual checks, so request validation is not identical across all endpoints. Routers call Python services or algorithms and use SQLAlchemy to read or update the SQLite file. The browser requests OpenStreetMap tiles separately from the map tile service.
+The browser renders the React application. Axios calls FastAPI through Vite's `/api` proxy in local development or uses the explicitly configured API origin in production. Endpoints that declare Pydantic request schemas receive model-based validation; other handlers accept dictionary request bodies and may apply narrower manual checks, so request validation is not identical across all endpoints. Routers call Python services or algorithms and use SQLAlchemy to read or update the SQLite file. The browser requests OpenStreetMap tiles separately from the map tile service.
 
 ```mermaid
 flowchart LR
@@ -133,12 +133,12 @@ flowchart LR
 ### Request and data flow
 
 1. A page calls a helper in `frontend/src/services/api.js`.
-2. Axios sends a request to `http://127.0.0.1:8000`.
+2. Axios sends requests to `/api` locally; Vite proxies them to `http://127.0.0.1:8000`. Production builds use `VITE_API_BASE_URL`.
 3. A FastAPI router applies its declared schema validation or endpoint-specific body handling, then runs the required rule or service.
 4. SQLAlchemy reads or writes the corresponding SQLite records.
 5. FastAPI returns JSON, and React updates the page.
 
-The API base URL is hard-coded in `frontend/src/services/api.js`. Vite also defines an `/api` proxy, but the current Axios helpers do not use that proxy.
+The frontend API base URL is set by `VITE_API_BASE_URL`. In local development, Axios uses `/api` and Vite proxies it to the backend at `http://127.0.0.1:8000`.
 
 ## Application modules
 
@@ -278,9 +278,21 @@ RouteRescue/
 │   ├── services/
 │   │   ├── resource_allocator.py
 │   │   └── team_assigner.py
+│   ├── alembic/
+│   │   ├── env.py
+│   │   └── versions/0001_baseline.py
+│   ├── tests/
+│   │   ├── conftest.py
+│   │   ├── test_api.py
+│   │   ├── test_config.py
+│   │   └── test_migrations.py
+│   ├── .env.example
+│   ├── alembic.ini
+│   ├── config.py
 │   ├── database.py
 │   ├── main.py
 │   ├── models.py
+│   ├── requirements-dev.txt
 │   ├── requirements.txt
 │   ├── routerescue.db
 │   └── schemas.py
@@ -307,6 +319,7 @@ RouteRescue/
     │   │   └── index.css
     │   ├── App.jsx
     │   └── main.jsx
+    ├── .env.example
     ├── index.html
     ├── package.json
     ├── package-lock.json
@@ -317,11 +330,14 @@ RouteRescue/
 
 | File | Role |
 |---|---|
-| `backend/main.py` | Creates the FastAPI application, initializes the database and sample data at startup, enables CORS, and registers the routers. |
-| `backend/database.py` | Creates the SQLite engine and SQLAlchemy sessions. |
+| `backend/main.py` | Creates the FastAPI application, initializes the database, optionally seeds demo data, configures CORS, and registers the routers. |
+| `backend/config.py` | Loads and validates backend environment configuration. |
+| `backend/database.py` | Creates the configured SQLAlchemy engine and sessions; enforces and checks SQLite foreign keys. |
+| `backend/alembic/versions/0001_baseline.py` | Defines the initial migration for the existing five-table schema. |
+| `backend/tests/` | Provides isolated pytest coverage for API contracts, configuration, and the migration baseline. |
 | `backend/models.py` | Defines the five database models. |
 | `backend/schemas.py` | Defines Pydantic request/response data shapes. |
-| `backend/data/sample_data.py` | Adds initial teams, roads, and three sample incidents when the database has no emergency teams. |
+| `backend/data/sample_data.py` | Adds initial teams, roads, and three sample incidents when seeding is enabled and no emergency teams exist. |
 | `frontend/src/App.jsx` | Registers the nine frontend routes and the shared application layout. |
 | `frontend/src/services/api.js` | Defines the Axios instance and endpoint helpers. |
 | `frontend/src/components/RouteMap.jsx` | Draws the graph, markers, and routes on Leaflet. |
@@ -333,7 +349,7 @@ The local `backend` folder may also contain ignored database backup files. They 
 
 ## Database
 
-The active database is `backend/routerescue.db`. SQLAlchemy uses the relative URL `sqlite:///./routerescue.db`, so the backend must be started with `backend` as its current directory. Starting from the repository root may create or use a different file.
+The active database is `backend/routerescue.db`. The default SQLite path is resolved from the backend directory, not the current working directory. Relative SQLite paths supplied through `DATABASE_URL` are also anchored to that directory.
 
 SQLite is a file-based database. SQLAlchemy maps the Python classes in `backend/models.py` to these tables:
 
@@ -349,7 +365,7 @@ SQLite is a file-based database. SQLAlchemy maps the Python classes in `backend/
 
 ### Data currently in the workspace database
 
-At the time this README was prepared, the current workspace database contained 4 incidents, 5 emergency teams, 20 roads, 4 assignments, and 4 resource allocations. Startup seeding creates 5 teams, 20 roads, and 3 initial incidents **only when there are no emergency-team rows**. The seed function returns early if it finds any team; it does not repair an incomplete database.
+At the time this README was prepared, the current workspace database contained 4 incidents, 5 emergency teams, 20 roads, 4 assignments, and 4 resource allocations. When `ENABLE_DEMO_SEEDING` is enabled, startup seeding creates 5 teams, 20 roads, and 3 initial incidents **only when there are no emergency-team rows**. The seed function returns early if it finds any team; it does not repair an incomplete database.
 
 Some existing allocation-history rows do not match the teams’ currently listed inventory: Allocation 1 includes oxygen tanks not listed for Team 1; Allocation 2 includes water purifiers not listed for Team 5; Allocation 4 lists 5 medical kits when Team 2 has 4, and includes a defibrillator not listed for Team 2. Allocation 3 matches Team 3’s listed fire hoses, foam canisters, and rescue tools. These records are part of the current demo database and should be reviewed before changing inventory or allocation history.
 
@@ -388,7 +404,8 @@ Set-Location .\backend
 py -3.12 -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -397,11 +414,12 @@ The virtual environment is local and is not part of the source code. If PowerShe
 ```powershell
 # Run these commands in the backend terminal, which is already in the backend folder.
 .\venv\Scripts\python.exe -m pip install --upgrade pip
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 .\venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Keep the backend terminal open. During startup, the application creates any missing tables and calls the sample-data function. The current workspace database is already populated, so the seeder returns early when it sees existing teams.
+Keep the backend terminal open. Startup creates missing tables for compatibility but does not run Alembic migrations. Sample data is controlled by `ENABLE_DEMO_SEEDING`; the local example enables it, while production disables it by default and rejects an explicit enablement.
 
 ### 3. Install and start the frontend
 
@@ -410,10 +428,68 @@ Open a second PowerShell terminal from the project root:
 ```powershell
 Set-Location .\frontend
 npm ci
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 npm run dev -- --host 127.0.0.1 --port 3000
 ```
 
 `npm ci` installs the exact dependency tree recorded in `package-lock.json`.
+
+For local development, copy `frontend/.env.example` to `frontend/.env`. The default `VITE_API_BASE_URL=/api` uses Vite's development proxy to reach FastAPI at `http://127.0.0.1:8000`. For production builds, set `VITE_API_BASE_URL` to the explicitly configured backend origin, such as `https://api.example.test`.
+
+## Environment configuration
+
+The backend reads `backend/.env` and process environment variables; process values take precedence. `backend/.env.example` contains local-development values. Configure these variables before starting the backend:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `APP_NAME` | FastAPI application title | `RouteRescue API` |
+| `APP_ENV` | Environment mode | `development` |
+| `DEBUG` | FastAPI debug mode | `false` |
+| `DATABASE_URL` | SQLAlchemy database URL | `backend/routerescue.db`; relative SQLite paths resolve under `backend/` |
+| `CORS_ORIGINS` | Allowed origins as comma-separated values or a JSON array | `http://127.0.0.1:3000,http://localhost:3000`; wildcard origins are rejected |
+| `ENABLE_DEMO_SEEDING` | Controls sample data inserted at startup | Enabled in development by default; disabled in production |
+
+Use `APP_ENV=production`, `DEBUG=false`, and `ENABLE_DEMO_SEEDING=false` in production. Set an appropriate production `DATABASE_URL` and explicit `CORS_ORIGINS`; do not reuse development settings for a deployment. The frontend reads `VITE_API_BASE_URL` at build time. Keep `/api` for local Vite proxying and use the explicit backend origin for production.
+
+## Database migrations
+
+Alembic is configured from the same `DATABASE_URL` as the application. Normal FastAPI startup does not automatically run migrations; `create_all` remains only for transition compatibility.
+
+### Create a fresh database
+
+Run in PowerShell from `backend/` using a new filename; this does not target the populated `routerescue.db`:
+
+```powershell
+Set-Location .\backend
+$env:DATABASE_URL = "sqlite:///./routerescue-fresh.db"
+python -m alembic upgrade head
+Remove-Item Env:DATABASE_URL
+```
+
+This creates the five-table schema and does not add sample records. Enable demo seeding only when intentionally running a local demo against this database.
+
+### Establish the baseline for the existing database
+
+The baseline describes the existing `incidents`, `emergency_teams`, `roads`, `assignments`, and `resource_allocations` tables, including their indexes and declared foreign keys. The workspace database was inspected read-only: its schema matches the SQLAlchemy metadata, and `PRAGMA foreign_key_check` reported no violations.
+
+Do **not** run `alembic upgrade head` on the existing database before stamping it; the baseline is a create-table migration. After taking a backup, stopping the application, and verifying the target database, the exact manual command is:
+
+```powershell
+Set-Location .\backend
+python -m alembic stamp 0001_baseline
+```
+
+Stamping records the current revision; it does not create, drop, or alter application tables. This command has **not** been run in this phase. If the target schema differs or integrity violations are reported, stop and reconcile them before stamping.
+
+### Run backend tests
+
+From `backend/`, after installing `requirements-dev.txt`:
+
+```powershell
+python -m pytest
+```
+
+Tests set a temporary SQLite URL before importing the application, disable demo seeding, and override the request database dependency with a separate per-test SQLite database. They do not use `backend/routerescue.db`.
 
 ### 4. Open the application
 
@@ -535,18 +611,18 @@ All map-network geometry and predictions in this workflow are simulated. Do not 
 - **Team suitability is simplified:** automatic assignment does not use inventory, live travel time, or route-aware scoring.
 - **Team inventory editing is limited:** the team registration form does not provide an inventory editor, so a newly registered team may have no stock recorded.
 - **Road changes persist:** the dynamic-route page does not restore a blocked road automatically.
-- **No authentication or authorization:** CORS allows all origins in the current backend configuration. Do not expose the development service publicly.
-- **Local API configuration:** the Axios base URL is hard-coded to `http://127.0.0.1:8000`; no environment-based API URL is configured.
-- **Testing/build notes:** there is no maintained backend test directory or frontend `test` script. A previously verified Vite build succeeded but warned that the main bundle exceeded 500 kB.
+- **No authentication or authorization:** the API has no access control. CORS now defaults to explicit local development origins, but this alone does not make the API safe to expose publicly.
+- **Local API configuration:** `VITE_API_BASE_URL` defaults to `/api` for the Vite development proxy. Production builds must set the backend origin explicitly.
+- **Testing/build notes:** a minimal pytest foundation covers core API contracts and the fresh migration baseline. There is still no frontend test script. The Vite build may warn that the main bundle exceeds 500 kB.
 
 ## Future enhancements
 
-1. Add automated backend tests using an isolated temporary database, plus frontend/API workflow tests.
+1. Expand isolated backend tests and add frontend/API workflow tests.
 2. Improve NLP with negation-aware parsing and test it against varied reports; keep human review in the workflow.
 3. Clarify inventory semantics and add a transaction-safe reservation ledger with a reconciliation process for historical allocations.
 4. Add team inventory editing and make assignment/allocation availability behavior consistent.
 5. Make the road-closure demonstration safer by recording the prior condition and offering an explicit restore action.
-6. Configure the API URL through environment-based settings and restrict CORS before any deployment.
+6. Configure production CORS origins and deployment-specific API settings before any deployment.
 7. If suitable data sources become available, integrate weather/traffic services with timestamps, provenance, failure handling, and clear separation from simulated data.
 8. Replace straight-line graph segments with appropriate licensed road geometry if accurate map routing becomes part of the project scope.
 9. Reduce frontend bundle size through code splitting and a review of large dependencies.
